@@ -59,9 +59,13 @@ fun DashboardScreen(
     val month = YearMonth.from(today)
     val summary = remember(tx, cp, savings, ledgerCycle, creditPayments, loans, lp, month) { ledgerCycle?.let { ledgerCycleSummary(tx, cp, savings, it, creditPayments = creditPayments, loans = loans, loanPayments = lp) }
         ?: monthlySalarySummary(tx, month.toString(), cp, savings, creditPayments, loans = loans, loanPayments = lp) }
-    val expenseRows = remember(tx, ledgerCycle, month) { tx.filter {
-        it.type == "EXPENSE" && !it.privateEntry && (ledgerCycle?.let { cycle -> it.createdAt >= cycle.startAt } ?: it.date.startsWith("$month-"))
-    }
+    val summaryPeriodLabel = if (ledgerCycle != null) "This cycle" else "This month"
+    val expenseRows = remember(tx, ledgerCycle, month) {
+        val now = System.currentTimeMillis()
+        tx.filter {
+            it.type == "EXPENSE" && !it.privateEntry &&
+                (ledgerCycle?.let { cycle -> it.createdAt in cycle.startAt..now } ?: it.date.startsWith("$month-"))
+        }
     }
     val grouped = remember(expenseRows) { expenseRows.groupBy { it.category }.mapValues { it.value.sumOf { row -> row.expenseEffect() } }.entries.filter { it.value > 0 }.sortedByDescending { it.value } }
     val currentMonthExpenses = remember(tx, month) { tx.filter { it.type == "EXPENSE" && it.date.startsWith("$month-") } }
@@ -73,7 +77,6 @@ fun DashboardScreen(
         tx.filter { it.type == "EXPENSE" && it.date.startsWith("$prevMonth-") && !it.privateEntry }
             .groupBy { it.category }.mapValues { e -> e.value.sumOf { it.expenseEffect() } }.maxByOrNull { it.value }
     }
-    val curMonthExpensesTotal = remember(currentMonthExpenses) { currentMonthExpenses.sumOf { it.expenseEffect() } }
     val frequentItems = remember(currentMonthExpenses) { currentMonthExpenses.filter { !it.privateEntry && it.refundOf.isBlank() }.groupBy { it.frequentPurchaseLabel().lowercase(Locale.ROOT) }
         .map { (_, purchases) -> purchases.first().frequentPurchaseLabel() to purchases.sumOf { it.amountMinor } }
         .sortedByDescending { it.second }
@@ -171,29 +174,23 @@ fun DashboardScreen(
             enteringItem(key = "monthly-totals", index = 2) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(LedgerTokens.Space10)) {
-                    DashboardStat("Salary", summary.salary, "This cycle", Icons.Rounded.ArrowUpward, LedgerColors.Green, Modifier.weight(1f).fillMaxHeight().testTag("dashboard-add-salary"), onAddSalary)
-                    DashboardStat("Expense", summary.expenses, "This cycle", Icons.Rounded.ArrowDownward, LedgerColors.Red, Modifier.weight(1f).fillMaxHeight().testTag("dashboard-add-expense"), onAddExpense)
-                }
-                if (prevMonthExpensesTotal > 0) {
-                    val deltaPct = ((curMonthExpensesTotal - prevMonthExpensesTotal) * 100.0 / prevMonthExpensesTotal).roundToInt()
-                    Text(
-                        when {
-                            deltaPct > 0 -> "Expenses ${visibleMoney(curMonthExpensesTotal)} this month — $deltaPct% more than last month"
-                            deltaPct < 0 -> "Expenses ${visibleMoney(curMonthExpensesTotal)} this month — ${-deltaPct}% less than last month"
-                            else -> "Expenses ${visibleMoney(curMonthExpensesTotal)} this month — same as last month"
-                        },
-                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                    )
+                    DashboardStat("Salary", summary.salary, summaryPeriodLabel, Icons.Rounded.ArrowUpward, LedgerColors.Green, Modifier.weight(1f).fillMaxHeight().testTag("dashboard-add-salary"), onAddSalary)
+                    DashboardStat("Expense", summary.expenses, summaryPeriodLabel, Icons.Rounded.ArrowDownward, LedgerColors.Red, Modifier.weight(1f).fillMaxHeight().testTag("dashboard-add-expense"), onAddExpense)
                 }
                 TextButton(onClick = {
                     val monthName = month.month.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.ENGLISH)
                     val text = buildString {
-                        appendLine("Daily Ledger — $monthName ${month.year} summary")
-                        appendLine("Income: ${visibleMoney(summary.salary + summary.otherIncome)}")
+                        val period = cycleStartLabel?.let { "salary cycle starting $it" } ?: "$monthName ${month.year}"
+                        appendLine("Daily Ledger — $period summary")
+                        appendLine("Salary: ${visibleMoney(summary.salary)}")
+                        appendLine("Other income: ${visibleMoney(summary.otherIncome)}")
                         appendLine("Expenses: ${visibleMoney(summary.expenses)}")
-                        appendLine("Savings: ${visibleMoney(summary.savingsContributions)}")
-                        appendLine("Remaining: ${visibleMoney(summary.remaining)}")
+                        appendLine("Kameti contributions: ${visibleMoney(summary.committeeContributions)}")
+                        appendLine("Savings set aside: ${visibleMoney(summary.savingsContributions)}")
+                        appendLine("Udhar payments: ${visibleMoney(summary.udharPayments)}")
+                        if (summary.lentNet > 0L) appendLine("Money lent: ${visibleMoney(summary.lentNet)}")
+                        else if (summary.lentNet < 0L) appendLine("Loan repayments received: ${visibleMoney(-summary.lentNet)}")
+                        appendLine("Remaining $summaryPeriodLabel: ${visibleMoney(summary.remaining)}")
                     }
                     com.sadique.dailyledger.ui.shareText(context, "Share monthly summary", text)
                 }, modifier = Modifier.testTag("share-monthly-summary")) {
@@ -239,7 +236,7 @@ fun DashboardScreen(
                     TextButton(onClick = onOpenPlanning) { Text("Review") }
                 }
             }
-            if (true) enteringItem(key = "spending", index = 4) { SpendingDonutCard(categories, categories.sumOf { it.second }, onExpenseHistory, entranceBaseDelayMs = 4 * LedgerTokens.EntranceStaggerMs) }
+            if (true) enteringItem(key = "spending", index = 4) { SpendingDonutCard(categories, categories.sumOf { it.second }, onExpenseHistory, entranceBaseDelayMs = 4 * LedgerTokens.EntranceStaggerMs, periodLabel = if (ledgerCycle != null) "This cycle" else "This month") }
             if (display.showFrequent && frequentItems.isNotEmpty()) enteringItem(key = "frequent-items", index = 5) {
                 DashboardFrequentSection(
                     items = frequentItems, expanded = frequentExpanded,

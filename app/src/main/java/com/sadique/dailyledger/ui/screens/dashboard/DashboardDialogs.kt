@@ -47,9 +47,19 @@ internal fun BalanceDetailsDialog(
         onDismissRequest = onDismiss, title = { Text("Balance breakdown") },
         text = {
             Column(Modifier.graphicsLayer { scaleX = pop.value; scaleY = pop.value; alpha = pop.value }, verticalArrangement = Arrangement.spacedBy(LedgerTokens.Space10)) {
-                listOf("Carried forward" to summary.openingBalanceMinor, "Salary" to summary.salary, "Other income" to summary.otherIncome,
-                    "Expenses" to -summary.expenses, "Kameti charged this cycle" to -summary.committeeContributions,
-                    "Savings set aside" to -summary.savingsContributions, "Udhar payments" to -summary.udharPayments, "Remaining balance" to summary.remaining).forEach { (label, amount) ->
+                val breakdown = buildList {
+                    add("Carried forward" to summary.openingBalanceMinor)
+                    add("Salary" to summary.salary)
+                    add("Other income" to summary.otherIncome)
+                    add("Expenses" to -summary.expenses)
+                    add("Kameti charged this cycle" to -summary.committeeContributions)
+                    add("Savings set aside" to -summary.savingsContributions)
+                    add("Udhar payments" to -summary.udharPayments)
+                    if (summary.lentNet > 0L) add("Money lent" to -summary.lentNet)
+                    else if (summary.lentNet < 0L) add("Loan repayments received" to -summary.lentNet)
+                    add("Remaining balance" to summary.remaining)
+                }
+                breakdown.forEach { (label, amount) ->
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(label, Modifier.weight(1f)); Text(money(amount), fontWeight = FontWeight.SemiBold)
                     }

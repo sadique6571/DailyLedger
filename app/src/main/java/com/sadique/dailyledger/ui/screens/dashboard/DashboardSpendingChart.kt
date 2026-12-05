@@ -52,7 +52,7 @@ import kotlin.math.roundToInt
 
 /** Donut chart of spending by category with an expandable legend. */
 @Composable
-internal fun SpendingDonutCard(categories: List<Pair<String, Long>>, total: Long, onHistory: () -> Unit, entranceBaseDelayMs: Int = 0) {
+internal fun SpendingDonutCard(categories: List<Pair<String, Long>>, total: Long, onHistory: () -> Unit, entranceBaseDelayMs: Int = 0, periodLabel: String = "This cycle") {
     var expanded by rememberSaveable { mutableStateOf(false) }
     // Slice tap selection (H) and donut/bar view switch (X).
     var selectedSlice by remember { mutableStateOf<Int?>(null) }
@@ -68,6 +68,7 @@ internal fun SpendingDonutCard(categories: List<Pair<String, Long>>, total: Long
     // Sweep-in animation (Round 2): segments fill one after another whenever the data changes.
     val sweepAnim = remember { Animatable(0f) }
     LaunchedEffect(categories, total) {
+        selectedSlice = null
         sweepAnim.snapTo(0f)
         sweepAnim.animateTo(1f, tween(900))
     }
@@ -88,7 +89,7 @@ internal fun SpendingDonutCard(categories: List<Pair<String, Long>>, total: Long
     LedgerCard(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Spending by category", fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
-            Text("This cycle", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp)
+            Text(periodLabel, color = MaterialTheme.colorScheme.primary, fontSize = 11.sp)
             if (categories.isNotEmpty()) IconButton(onClick = { barMode = !barMode }, modifier = Modifier.testTag("chart-view-toggle")) {
                 Icon(if (barMode) Icons.Rounded.DonutLarge else Icons.Rounded.BarChart, if (barMode) "Donut view" else "Bar view")
             }
