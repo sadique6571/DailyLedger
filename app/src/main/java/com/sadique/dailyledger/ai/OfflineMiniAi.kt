@@ -5,9 +5,9 @@ import java.time.LocalDate
 
 /** Offline date/category extraction. Ambiguous batches are never partially saved. */
 object OfflineMiniAi {
-    private val incomeWords = listOf("salary", "tankhwa", "تنخواہ", "income", "bonus", "profit", "aamdani", "آمدنی", "kamaya", "kamai", "earned", "refund", "pension", "overtime", "commission", "freelance", "rental income", "gift received")
-    private val expenseWords = listOf("kharcha", "spent", "paid", "diya", "kharida", "kharidi", "bought", "purchase", "خرید", "خرچ")
-    private val receivedWords = listOf("mili", "mila", "received", "aaye", "aye", "ayi")
+    private val incomeWords = listOf("salary", "tankhwa", "تنخواہ", "income", "bonus", "بونس", "profit", "منافع", "aamdani", "آمدنی", "kamaya", "kamai", "کمایا", "کمائی", "earned", "refund", "pension", "پنشن", "overtime", "اوور ٹائم", "commission", "freelance", "rental income", "gift received")
+    private val expenseWords = listOf("kharcha", "spent", "paid", "diya", "kharida", "kharidi", "bought", "purchase", "خرید", "خریدا", "خریدی", "خرچہ", "خرچ", "ادا", "ادائیگی")
+    private val receivedWords = listOf("mili", "mila", "received", "aaye", "aye", "ayi", "ملی", "ملا", "ملے", "وصول", "موصول")
 
     private fun entryType(label: String): String? {
         val words = OfflineVocabulary.normalize(label)

@@ -17,9 +17,13 @@ if (firebaseConfigured) apply(plugin = "com.google.gms.google-services")
 
 // Signing credentials are injected by CI, never packaged into BuildConfig or resources.
 val signingPath = providers.environmentVariable("DAILYLEDGER_SIGNING_KEYSTORE_PATH").orNull
+    ?: localProperties.getProperty("DAILYLEDGER_SIGNING_KEYSTORE")
 val signingStorePassword = providers.environmentVariable("DAILYLEDGER_SIGNING_STORE_PASSWORD").orNull
+    ?: localProperties.getProperty("DAILYLEDGER_SIGNING_STORE_PASSWORD")
 val signingAlias = providers.environmentVariable("DAILYLEDGER_SIGNING_KEY_ALIAS").orNull
+    ?: localProperties.getProperty("DAILYLEDGER_SIGNING_KEY_ALIAS")
 val signingKeyPassword = providers.environmentVariable("DAILYLEDGER_SIGNING_KEY_PASSWORD").orNull
+    ?: localProperties.getProperty("DAILYLEDGER_SIGNING_KEY_PASSWORD")
 val privateSigningConfigured = listOf(signingPath, signingStorePassword, signingAlias, signingKeyPassword)
     .all { !it.isNullOrBlank() }
 
@@ -40,8 +44,8 @@ android {
         applicationId = "com.sadique.dailyledger"
         minSdk = 28
         targetSdk = 36
-        versionCode = 51
-        versionName = "2.0.0"
+        versionCode = 52
+        versionName = "2.0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
         buildConfigField("boolean", "FIREBASE_CONFIGURED", firebaseConfigured.toString())

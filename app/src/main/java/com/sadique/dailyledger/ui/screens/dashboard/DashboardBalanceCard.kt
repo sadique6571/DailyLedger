@@ -191,9 +191,6 @@ internal fun DashboardBalanceCard(
                 if (summary.openingBalanceMinor != 0L) {
                     Text("Balance carried forward: ${money(summary.openingBalanceMinor)}", color = Color(0xFFC0FFEE), fontSize = 10.sp)
                 }
-                if (summary.committeeContributions > 0 || summary.savingsContributions > 0) {
-                    Text("Expenses ${money(summary.expenses)} · Kameti ${money(summary.committeeContributions)} · Savings ${money(summary.savingsContributions)}", color = Color(0xFFC0FFEE), fontSize = 10.sp)
-                }
                 if (summary.udharPayments > 0) Text("Udhar paid this cycle: ${money(summary.udharPayments)}", color = Color(0xFFC0FFEE), fontSize = 11.sp)
                 if (summary.otherIncome > 0) Text("Other income: ${money(summary.otherIncome)}", color = Color(0xFFCAF6FF), fontSize = 10.sp)
                 // O (re-applied, test-safe): the spending guide folds away as the

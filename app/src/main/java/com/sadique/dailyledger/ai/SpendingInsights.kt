@@ -23,6 +23,7 @@ data class SpendingSnapshot(
     val potentialSaving: Long = 0L,
     val savingRatePercent: Int = 0,
     val healthScore: Int = 0,
+    val balancePeriod: String = "calendar month",
 )
 
 /** Fast, fully-offline finance analysis. Exact math stays outside any language model. */
@@ -77,8 +78,13 @@ object SpendingInsights {
 
         val now = comparable(month)
         val old = comparable(previous)
-        val savedThisMonth = currentSavings.sumOf { it.amountMinor }
-        val savingRate = if (summary.salary > 0L) ((savedThisMonth.toDouble() / summary.salary) * 100.0).roundToInt().coerceIn(0, 100) else 0
+        val salaryThisMonth = own.filter { it.isSalary() && it.date.startsWith("$month-") }.sumOf { it.amountMinor }
+        val savedThisMonth = savings.filter { item ->
+            item.ownerId == owner && item.date.startsWith("$month-") &&
+                runCatching { LocalDate.parse(item.date) <= today }.getOrDefault(false)
+        }.sumOf { it.amountMinor }
+        val savingRate = if (salaryThisMonth > 0L) ((savedThisMonth.toDouble() / salaryThisMonth) * 100.0).roundToInt().coerceIn(0, 100) else 0
+        val cycleSavingRate = if (summary.salary > 0L) ((currentSavings.sumOf { it.amountMinor }.toDouble() / summary.salary) * 100.0).roundToInt().coerceIn(0, 100) else 0
         val loanPaidById = loanPayments.filter { it.ownerId == owner }.groupBy { it.loanId }.mapValues { (_, rows) -> rows.sumOf { it.amountMinor } }
         val borrowedOutstanding = loans.filter { it.ownerId == owner && it.direction == "BORROWED" }.sumOf { loan ->
             (loan.principalMinor - (loanPaidById[loan.id] ?: 0L)).coerceAtLeast(0L)
@@ -103,9 +109,9 @@ object SpendingInsights {
                 else -> -20
             }
             score += when {
-                savingRate >= 20 -> 20
-                savingRate >= 10 -> 10
-                savingRate > 0 -> 5
+                cycleSavingRate >= 20 -> 20
+                cycleSavingRate >= 10 -> 10
+                cycleSavingRate > 0 -> 5
                 else -> 0
             }
         }
@@ -161,7 +167,7 @@ object SpendingInsights {
             }
 
             if (summary.remaining < 0) {
-                tips += SpendingTip("Available balance se zyada outflow", "Expenses, kameti aur savings mila kar available income aur carried balance se ${rs(-summary.remaining)} zyada hain. Pehle zaroori bills alag karein, phir optional kharchay kam karein.")
+                tips += SpendingTip("Available balance se zyada outflow", "Recorded expenses, kameti, savings, udhar payments aur net udhar given mila kar available income aur carried balance se ${rs(-summary.remaining)} zyada hain. Pehle zaroori bills alag karein, phir optional kharchay kam karein.")
             } else if (summary.salary + summary.otherIncome + summary.openingBalanceMinor > 0L &&
                 BigDecimal.valueOf(summary.totalOutflow).multiply(BigDecimal(100)) >= BigDecimal.valueOf(summary.salary + summary.otherIncome + summary.openingBalanceMinor).multiply(BigDecimal(85))) {
                 tips += SpendingTip("Budget pressure", "Available income aur carried balance ka 85% ya zyada use ho chuka hai. Agle optional kharchay save karne se pehle review karein.")
@@ -169,8 +175,8 @@ object SpendingInsights {
 
         }
 
-        if (summary.salary > 0L && summary.remaining > 0L) {
-            val tenPercent = summary.salary / 10
+        if (salaryThisMonth > 0L && summary.remaining > 0L) {
+            val tenPercent = salaryThisMonth / 10
             when {
                 savedThisMonth == 0L -> tips += SpendingTip("Bachat start karein", "Is mahine saving entry nahi hai. Agar mumkin ho to salary ka 10% (${rs(tenPercent)}) target rakh sakte hain.")
                 savedThisMonth < tenPercent -> tips += SpendingTip("Saving target", "Abhi ${rs(savedThisMonth)} save hua hai. Agar zaroori bills cover hain, 10% ka optional target ${rs(tenPercent)} hai.")
@@ -187,6 +193,7 @@ object SpendingInsights {
         return SpendingSnapshot(
             month = month.toString(),
             through = today.toString(),
+            balancePeriod = if (ledgerCycle != null) "salary cycle" else "calendar month",
             summary = summary,
             count = current.size,
             categories = categories,
