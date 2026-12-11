@@ -63,9 +63,13 @@ object SpendingInsights {
         val currentCreditPayments = creditPayments.filter { payment ->
             payment.ownerId == owner && runCatching { LocalDate.parse(payment.date) <= today }.getOrDefault(false)
         }
+        // Loans get the same owner filter as every other list here, so net money
+        // lent can never pick up another account's entries.
+        val ownLoans = loans.filter { it.ownerId == owner }
+        val ownLoanPayments = loanPayments.filter { it.ownerId == owner }
         val summary = ledgerCycle?.let {
-            ledgerCycleSummary(current, currentCommitteePayments, currentSavings, it, creditPayments = currentCreditPayments, loans = loans, loanPayments = loanPayments)
-        } ?: monthlySalarySummary(current, month.toString(), currentCommitteePayments, currentSavings, currentCreditPayments, loans = loans, loanPayments = loanPayments)
+            ledgerCycleSummary(current, currentCommitteePayments, currentSavings, it, creditPayments = currentCreditPayments, loans = ownLoans, loanPayments = ownLoanPayments)
+        } ?: monthlySalarySummary(current, month.toString(), currentCommitteePayments, currentSavings, currentCreditPayments, loans = ownLoans, loanPayments = ownLoanPayments)
         val categories = current
             .filter { it.type == "EXPENSE" }
             .groupBy { it.category.trim().ifBlank { "Other" } }

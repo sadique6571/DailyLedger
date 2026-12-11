@@ -14,12 +14,16 @@ class DriveSync internal constructor(
     private val context: Context, private val ownerId: String,
     private val repo: LedgerRepository,
     private val settings: SettingsStore,
-    private val apiFactory: () -> DriveStorage,
+    // Suspend so the real factory can fetch a Firebase ID token first.
+    private val apiFactory: suspend () -> DriveStorage,
     private val signedInOwner: () -> String?,
 ) {
     constructor(context: Context, ownerId: String) : this(context, ownerId,
         LedgerRepository(AppDatabase.get(context), ownerId) { com.sadique.dailyledger.ai.CategoryLearningStore(context, ownerId).snapshot() }, SettingsStore(context),
-        { CfStorage(ownerId) }, { FirebaseRuntime.auth(context).currentUser?.uid })
+        // One token per operation, bound to this account; null keeps the
+        // request exactly as the current Worker already accepts it.
+        { CfStorage(ownerId, FirebaseRuntime.idTokenOrNull(context, ownerId)) },
+        { FirebaseRuntime.auth(context).currentUser?.uid })
 
     private fun checkAccount() {
         check(signedInOwner() == ownerId) { "Please sign in again." }

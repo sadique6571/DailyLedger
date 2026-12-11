@@ -36,6 +36,26 @@ internal object StatementData {
         }
     }
 }
+/**
+ * One quoted CSV text field, safe to open in a spreadsheet. Quoting alone does not
+ * stop formula injection: Excel and Sheets still evaluate a cell whose text starts
+ * with =, +, - or @ (also after leading spaces), and a leading tab or carriage
+ * return can shift the real first character past a naive check. Such text gets an
+ * apostrophe prefix, which spreadsheets show as a text marker, not content.
+ * Amounts must NOT go through here — see [csvAmountField].
+ */
+internal fun csvTextField(value: String): String {
+    val first = value.trimStart(' ', '\t', '\r', '\n').firstOrNull()
+    val dangerous = first in listOf('=', '+', '-', '@') || value.firstOrNull() in listOf('\t', '\r')
+    return csvQuoted(if (dangerous) "'$value" else value)
+}
+
+/** One quoted CSV amount field. App-formatted decimals such as -1250.50 stay exact
+ * numbers a spreadsheet can total; only free text is neutralized. */
+internal fun csvAmountField(value: String): String = csvQuoted(value)
+
+private fun csvQuoted(value: String): String = "\"" + value.replace("\"", "\"\"") + "\""
+
 /** Installments use their recorded month. Undated receipts appear only in All records. */
 internal fun String.inStatementPeriod(from: LocalDate?, through: LocalDate?): Boolean {
     if (from == null && through == null) return true

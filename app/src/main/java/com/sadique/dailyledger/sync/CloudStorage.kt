@@ -65,7 +65,7 @@ internal interface DriveStorage {
  * server-side (AES-256-GCM) and keeps three slots: latest, prev1, prev2.
  * The snapshot's own exportedAt field serves as the copy's timestamp.
  */
-internal class CfStorage(private val ownerId: String) : DriveStorage {
+internal class CfStorage(private val ownerId: String, private val idToken: String? = null) : DriveStorage {
     private fun infoFor(slot: String, json: String): DriveBackupInfo {
         val exportedAt = runCatching { JSONObject(json).optString("exportedAt") }.getOrDefault("")
         val hash = driveContentHash(json)
@@ -73,30 +73,30 @@ internal class CfStorage(private val ownerId: String) : DriveStorage {
     }
 
     override fun findBackup(): DriveBackupInfo? {
-        val json = CfBackup.get(ownerId, "latest") ?: return null
+        val json = CfBackup.get(ownerId, "latest", idToken) ?: return null
         return infoFor("latest", json)
     }
 
     override fun upload(data: ByteArray, existing: DriveBackupInfo?): DriveBackupInfo {
         val json = String(data, Charsets.UTF_8)
-        CfBackup.put(ownerId, json)
+        CfBackup.put(ownerId, json, idToken)
         return infoFor("latest", json)
     }
 
     override fun download(info: DriveBackupInfo): DriveBackupFile {
-        val json = CfBackup.get(ownerId, "latest") ?: throw IOException("No cloud backup was found.")
+        val json = CfBackup.get(ownerId, "latest", idToken) ?: throw IOException("No cloud backup was found.")
         return DriveBackupFile(infoFor("latest", json), json.toByteArray(Charsets.UTF_8))
     }
 
     override fun revisions(info: DriveBackupInfo): List<DriveRevision> =
         listOf("latest", "prev1", "prev2").mapNotNull { slot ->
-            val json = CfBackup.get(ownerId, slot) ?: return@mapNotNull null
+            val json = CfBackup.get(ownerId, slot, idToken) ?: return@mapNotNull null
             val exportedAt = runCatching { JSONObject(json).optString("exportedAt") }.getOrDefault("")
             DriveRevision(slot, exportedAt, driveContentHash(json), true)
         }
 
     override fun downloadRevision(info: DriveBackupInfo, revision: DriveRevision): DriveBackupFile {
-        val json = CfBackup.get(ownerId, revision.id) ?: throw IOException("That backup copy is no longer available.")
+        val json = CfBackup.get(ownerId, revision.id, idToken) ?: throw IOException("That backup copy is no longer available.")
         return DriveBackupFile(infoFor(revision.id, json), json.toByteArray(Charsets.UTF_8))
     }
 

@@ -80,7 +80,7 @@ fun ExportPreview(bytes: ByteArray, dismiss: () -> Unit) {
                         runCatching {
                             val uri = FileProvider.getUriForFile(context, "${context.packageName}.exports", requireNotNull(file))
                             val intent = Intent(Intent.ACTION_SEND).setType("application/pdf").putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply { clipData = ClipData.newRawUri("PDF", uri) }
-                            context.startActivity(Intent.createChooser(intent, strings.text("Share PDF")))
+                            com.sadique.dailyledger.security.SystemFlowGuard.runSystemFlow { context.startActivity(Intent.createChooser(intent, strings.text("Share PDF"))) }
                         }.onFailure { message = "Could not open sharing. Save the PDF and share it from Downloads." }
                     }, modifier = Modifier.weight(1f)) { Text("Share") }
                 }

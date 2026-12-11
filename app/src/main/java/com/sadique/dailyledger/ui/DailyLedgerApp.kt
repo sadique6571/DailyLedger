@@ -94,6 +94,7 @@ import com.sadique.dailyledger.auth.UserProfile
 import com.sadique.dailyledger.data.TransactionEntity
 import com.sadique.dailyledger.data.SettingsStore
 import com.sadique.dailyledger.security.Biometrics
+import com.sadique.dailyledger.security.SystemFlowGuard
 import com.sadique.dailyledger.sync.DriveBackupInfo
 import com.sadique.dailyledger.sync.DriveSync
 import com.sadique.dailyledger.sync.SyncScheduler
@@ -115,7 +116,9 @@ import com.sadique.dailyledger.ui.screens.LearningScreen
 import com.sadique.dailyledger.planning.PlannerMath
 import com.sadique.dailyledger.planning.BillReminderWorker
 import com.sadique.dailyledger.audio.TransactionSoundPlayer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
 private data class EntryShortcut(val type: String, val category: String = "", val note: String = "", val amount: String = "")
@@ -438,7 +441,7 @@ fun DailyLedgerApp(
                 }
             },
             pinHash = pinHash,
-            onSetPin = { pin -> scope.launch { settings.setPinHash(user.id, com.sadique.dailyledger.security.PinLock.hash(pin)) } },
+            onSetPin = { pin -> scope.launch { settings.setPinHash(user.id, withContext(Dispatchers.Default) { com.sadique.dailyledger.security.PinLock.hash(pin) }) } },
             onRemovePin = { scope.launch { settings.setPinHash(user.id, "") } },
             onDriveEnabled = { enabled ->
                 scope.launch {
@@ -459,6 +462,7 @@ fun DailyLedgerApp(
                     }
                 }
             },
+            runExternalIntent = { launch -> SystemFlowGuard.runSystemFlow(launch = launch) },
         )
         }
         return@CompositionLocalProvider

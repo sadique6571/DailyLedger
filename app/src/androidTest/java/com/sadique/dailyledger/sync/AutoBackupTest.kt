@@ -165,7 +165,7 @@ class AutoBackupTest {
         assertEquals("pending", state().driveState)
         sync.upload()
         assertEquals("verified", state().driveState)
-        assertEquals(11, JSONObject(String(remote.bytes)).getInt("version"))
+        assertEquals(12, JSONObject(String(remote.bytes)).getInt("version"))
         assertEquals(1, JSONObject(String(remote.bytes)).getJSONObject("aiLearning").getJSONArray("rules").length())
     } }
     @Test fun backupFailuresRetryAndConflictsNeedAction() = runBlocking {

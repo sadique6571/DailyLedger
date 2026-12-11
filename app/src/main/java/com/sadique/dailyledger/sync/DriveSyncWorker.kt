@@ -13,6 +13,23 @@ internal fun backupOwnerMatches(requested: String?, settingsOwner: String, signe
 
 internal fun backupAttemptDue(lastSync: Long, now: Long) = lastSync <= 0L || now < lastSync || now - lastSync >= java.util.concurrent.TimeUnit.HOURS.toMillis(SyncScheduler.INTERVAL_HOURS)
 
+/**
+ * Whether a queued backup may run now. The 3-hour interval paces routine
+ * checks only — it must never swallow work that is already owed:
+ *
+ *  - Edit work always runs. It runs 15 minutes after an edit (and
+ *    coalesced with every edit since), so skipping it because a routine
+ *    check happened recently left those changes unbacked until some later
+ *    periodic run. If a manual backup beat it to it, the upload reconciles
+ *    as unchanged and sends nothing.
+ *  - Periodic and catch-up work runs when changes are pending, however
+ *    recent the last check, and otherwise only once the interval is due.
+ *  - Work queued by an older app version carries no reason; it gets the
+ *    periodic rule, which still honours its pending changes.
+ */
+internal fun backupWorkShouldRun(reason: String?, driveState: String, lastCheck: Long, now: Long): Boolean =
+    reason == SyncScheduler.REASON_EDIT || driveState == "pending" || backupAttemptDue(lastCheck, now)
+
 class DriveSyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         val store = SettingsStore(applicationContext)
@@ -21,7 +38,8 @@ class DriveSyncWorker(context: Context, params: WorkerParameters) : CoroutineWor
         if (!state.driveEnabled || !FirebaseRuntime.configured(applicationContext)) return Result.success()
         if (!backupOwnerMatches(inputData.getString(SyncScheduler.OWNER), user.id,
                 FirebaseRuntime.auth(applicationContext).currentUser?.uid)) return Result.success()
-        if (!backupAttemptDue(store.lastDriveCheck(user.id), System.currentTimeMillis())) return Result.success()
+        if (!backupWorkShouldRun(inputData.getString(SyncScheduler.REASON), state.driveState,
+                store.lastDriveCheck(user.id), System.currentTimeMillis())) return Result.success()
         val outcome = runBackupAttempt(
             upload = { DriveSync(applicationContext, user.id).upload() },
         )
