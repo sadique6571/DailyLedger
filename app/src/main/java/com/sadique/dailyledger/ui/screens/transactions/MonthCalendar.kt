@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.sadique.dailyledger.data.TransactionEntity
+import com.sadique.dailyledger.data.expenseEffect
 import com.sadique.dailyledger.i18n.LocalizedIcon as Icon
 import com.sadique.dailyledger.i18n.LocalizedText as Text
 import com.sadique.dailyledger.ui.LocalDisplayPreferences
@@ -120,7 +121,9 @@ private fun CalendarWeeks(items: List<TransactionEntity>, month: YearMonth, toda
                     } else {
                         val date = month.atDay(dayNum)
                         val dayEntries = byDay[date.toString()].orEmpty()
-                        val expense = dayEntries.filter { it.type == "EXPENSE" }.sumOf { it.amountMinor }
+                        // Net of refunds, like every other expense total: a refund
+                        // returns money, it must not make the day look dearer.
+                        val expense = dayEntries.filter { it.type == "EXPENSE" }.sumOf { it.expenseEffect() }
                         val hasIncome = dayEntries.any { it.type == "INCOME" }
                         val isToday = date == today
                         Column(

@@ -2,6 +2,7 @@ package com.sadique.dailyledger.ui
 
 import android.content.Context
 import android.content.Intent
+import com.sadique.dailyledger.security.SystemFlowGuard
 
 /** Opens the system share sheet with plain text (WhatsApp, SMS, email and more). */
 fun shareText(context: Context, chooserTitle: String, text: String) {
@@ -9,5 +10,5 @@ fun shareText(context: Context, chooserTitle: String, text: String) {
         type = "text/plain"
         putExtra(Intent.EXTRA_TEXT, text)
     }
-    context.startActivity(Intent.createChooser(send, chooserTitle))
+    SystemFlowGuard.runSystemFlow { context.startActivity(Intent.createChooser(send, chooserTitle)) }
 }

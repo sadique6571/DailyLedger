@@ -156,7 +156,7 @@ internal fun OrganizerCircleCard(
                                     type = "text/plain"
                                     putExtra(Intent.EXTRA_TEXT, receipt)
                                 }
-                                context.startActivity(Intent.createChooser(send, "Share Kameti receipt"))
+                                com.sadique.dailyledger.security.SystemFlowGuard.runSystemFlow { context.startActivity(Intent.createChooser(send, "Share Kameti receipt")) }
                             }) { Text("Share receipt") }
                         }
                         }

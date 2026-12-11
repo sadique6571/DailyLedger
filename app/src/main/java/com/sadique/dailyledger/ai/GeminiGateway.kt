@@ -45,17 +45,20 @@ internal object GeminiGateway {
                     .put("required", JSONArray(listOf("title", "detail"))))))
         .put("required", JSONArray(listOf("suggestions")))
 
-    suspend fun generate(request: AiModelRequest, apiKey: String, proxyBase: String): String = withContext(Dispatchers.IO) {
+    suspend fun generate(request: AiModelRequest, apiKey: String, proxyBase: String, idToken: String? = null): String = withContext(Dispatchers.IO) {
         // A stale built-in-proxy URL stored alongside a personal key must not
         // strip auth: with a key present, the built-in URL behaves as "no proxy"
         // (direct Gemini call with the key header), never as an unauthenticated proxy.
-        val proxy = if (proxyBase.trim() == BUILT_IN_PROXY && apiKey.isNotBlank()) "" else proxyBase
-        val useBuiltInProxy = proxy.isBlank() && apiKey.isBlank()
+        val proxy = if (proxyBase.trim().trimEnd('/') == BUILT_IN_PROXY && apiKey.isNotBlank()) "" else proxyBase
         val base = when {
             proxy.isNotBlank() -> proxy.trim().trimEnd('/')
             apiKey.isNotBlank() -> DEFAULT_BASE
             else -> BUILT_IN_PROXY
         }
+        // The built-in Worker, however it was reached — blank settings, or
+        // its URL stored as the proxy. A personal key never lands here:
+        // the stale-URL rule above already sent that case direct.
+        val useBuiltInProxy = base == BUILT_IN_PROXY
         val url = URL("$base/v1beta/models/$MODEL:generateContent")
         val generation = JSONObject().put("maxOutputTokens", when (request.task) {
             AiTask.AUTOFILL -> 6_000
@@ -79,6 +82,10 @@ internal object GeminiGateway {
             setRequestProperty("Content-Type", "application/json")
             if (proxy.isBlank() && apiKey.isNotBlank()) setRequestProperty("x-goog-api-key", apiKey)
             if (useBuiltInProxy) setRequestProperty("x-app-token", APP_TOKEN)
+            // In addition to the app token, never instead of it: the current
+            // Worker does not verify this yet, and a personal key or the
+            // user's own proxy must never receive a Firebase token.
+            if (useBuiltInProxy && !idToken.isNullOrBlank()) setRequestProperty("Authorization", "Bearer $idToken")
         }
         try {
             connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }

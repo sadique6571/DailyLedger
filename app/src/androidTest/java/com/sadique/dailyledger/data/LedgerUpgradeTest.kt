@@ -49,7 +49,7 @@ class LedgerUpgradeTest {
         DatabaseEncryption.migrate(file, password)
         assertFalse(DatabaseEncryption.isPlaintext(file))
         val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .openHelperFactory(EncryptedOpenHelperFactory(password)).addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11).build()
+            .openHelperFactory(EncryptedOpenHelperFactory(password)).addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8, AppDatabase.MIGRATION_8_9, AppDatabase.MIGRATION_9_10, AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12).build()
         try {
             val dao = db.ledgerDao()
             val committees = dao.committeesNow("owner") // Opening validates all migrated tables against Room's schema.
@@ -95,7 +95,7 @@ class LedgerUpgradeTest {
             repo.addCommitteeReceipt(c.id, 6000000, "2026-11-06", "Second kameti")
             assertTrue(repo.committees.first().single().received)
             val json = repo.exportJson()
-            assertEquals(11, JSONObject(json).getInt("version"))
+            assertEquals(12, JSONObject(json).getInt("version"))
             val restored = LedgerRepository(db, "restored")
             restored.importJson(json)
             val restoredCommittee = restored.committees.first().single()
@@ -142,7 +142,7 @@ class LedgerUpgradeTest {
 
             val restored = LedgerRepository(db, "restored")
             val backupJson = original.exportJson()
-            assertEquals(11, JSONObject(backupJson).getInt("version"))
+            assertEquals(12, JSONObject(backupJson).getInt("version"))
             restored.importJson(backupJson)
 
             val transactions = restored.transactions.first().sortedBy { it.date }
@@ -281,6 +281,83 @@ class LedgerUpgradeTest {
             restored.deleteLoan(restored.loans.first().single())
             assertTrue(restored.loanPayments.first().isEmpty())
             assertEquals(2, repo.loanPayments.first().size)
+        } finally { db.close() }
+    }
+
+    @Test fun archiveWithMoneyLentSurvivesBackupRestoreAndLegacyBackupsHeal() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            val now = System.currentTimeMillis()
+            val repo = LedgerRepository(db, "owner")
+            val dao = db.ledgerDao()
+            dao.upsertLedgerCycle(LedgerCycleEntity("owner", now - 60_000, 1000))
+            dao.insertTransactions(listOf(
+                TransactionEntity("owner:salary", "owner", "INCOME", 100000, "Salary", "", "2026-10-01", now - 50_000, now - 50_000),
+                TransactionEntity("owner:food", "owner", "EXPENSE", 20000, "Food", "", "2026-10-02", now - 40_000, now - 40_000),
+            ))
+            dao.insertLoans(listOf(LoanEntity("owner:lent", "owner", "LENT", "Ali", 15000, null, "", now - 30_000)))
+            dao.insertLoanPayments(listOf(LoanPaymentEntity("owner:repaid", "owner", "owner:lent", 5000, "2026-10-20", "", now - 20_000)))
+            repo.startNewLedgerCycle(now)
+            val archive = repo.ledgerArchives.first().single()
+            assertEquals(10000L, archive.lentNetMinor) // 15000 given − 5000 returned
+            assertEquals(71000L, archive.closingBalanceMinor)
+            assertEquals(archive.closingBalanceMinor, archive.canonicalClosingMinor())
+
+            // Current backup round-trips the archive exactly.
+            val restored = LedgerRepository(db, "restored")
+            restored.importJson(repo.exportJson())
+            val current = restored.ledgerArchives.first().single()
+            assertEquals(10000L, current.lentNetMinor)
+            assertEquals(71000L, current.closingBalanceMinor)
+
+            // The reported failure: a version 11 cloud backup whose archive closing
+            // balance subtracts net money lent but stores no such term. The loan
+            // entries prove the missing term, so the restore succeeds after a reset.
+            val legacy = JSONObject(repo.exportJson()).put("version", 11)
+            legacy.getJSONArray("ledgerArchives").getJSONObject(0).remove("lentNetMinor")
+            restored.clearAllForOwner()
+            restored.importJson(legacy.toString())
+            val healed = restored.ledgerArchives.first().single()
+            assertEquals(10000L, healed.lentNetMinor)
+            assertEquals(71000L, healed.closingBalanceMinor)
+            assertEquals(2, restored.transactions.first().size)
+
+            // Totals no entry selection explains still reject the whole backup and
+            // leave the restored local data unchanged.
+            val damaged = JSONObject(legacy.toString())
+            damaged.getJSONArray("ledgerArchives").getJSONObject(0).put("closingBalanceMinor", 71001L)
+            expectRejected { restored.importJson(damaged.toString()) }
+            assertEquals(71000L, restored.ledgerArchives.first().single().closingBalanceMinor)
+            assertEquals(2, restored.transactions.first().size)
+        } finally { db.close() }
+    }
+
+    @Test fun calendarArchiveWithMoneyLentRestoresFromLegacyBackup() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        try {
+            fun at(day: String) = java.time.LocalDate.parse(day)
+                .atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() + 3_600_000
+            val repo = LedgerRepository(db, "owner")
+            val dao = db.ledgerDao()
+            dao.insertTransactions(listOf(
+                TransactionEntity("owner:salary", "owner", "INCOME", 50000, "Salary", "", "2026-10-01", at("2026-10-01"), at("2026-10-01")),
+                TransactionEntity("owner:food", "owner", "EXPENSE", 10000, "Food", "", "2026-10-02", at("2026-10-02"), at("2026-10-02")),
+            ))
+            dao.insertLoans(listOf(LoanEntity("owner:lent", "owner", "LENT", "Ali", 12000, null, "", at("2026-10-05"))))
+            dao.insertLoanPayments(listOf(LoanPaymentEntity("owner:repaid", "owner", "owner:lent", 2000, "2026-10-20", "", at("2026-10-20"))))
+            assertTrue(repo.archivePreviousCalendarMonth(at("2026-11-02")))
+            val archive = repo.ledgerArchives.first().single()
+            assertEquals("calendar:2026-10", archive.archiveKey)
+            assertEquals(10000L, archive.lentNetMinor)
+            assertEquals(30000L, archive.closingBalanceMinor)
+            assertEquals(archive.closingBalanceMinor, archive.canonicalClosingMinor())
+
+            val legacy = JSONObject(repo.exportJson()).put("version", 11)
+            legacy.getJSONArray("ledgerArchives").getJSONObject(0).remove("lentNetMinor")
+            val restored = LedgerRepository(db, "restored")
+            restored.importJson(legacy.toString())
+            assertEquals(10000L, restored.ledgerArchives.first().single().lentNetMinor)
+            assertEquals(30000L, restored.ledgerArchives.first().single().closingBalanceMinor)
         } finally { db.close() }
     }
 

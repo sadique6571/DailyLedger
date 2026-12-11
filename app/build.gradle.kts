@@ -44,8 +44,8 @@ android {
         applicationId = "com.sadique.dailyledger"
         minSdk = 28
         targetSdk = 36
-        versionCode = 52
-        versionName = "2.0.1"
+        versionCode = 53
+        versionName = "2.0.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"$googleWebClientId\"")
         buildConfigField("boolean", "FIREBASE_CONFIGURED", firebaseConfigured.toString())

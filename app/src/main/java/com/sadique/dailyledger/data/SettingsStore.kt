@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.datastore.preferences.core.*
 import androidx.datastore.preferences.preferencesDataStore
 import com.sadique.dailyledger.auth.UserProfile
+import com.sadique.dailyledger.security.PinAttemptState
+import com.sadique.dailyledger.security.PinLock
 import com.sadique.dailyledger.security.SecureSecretStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -54,6 +56,8 @@ class SettingsStore(private val context: Context) {
     private fun driveAttemptFileKey(owner: String) = stringPreferencesKey("drive_attempt_file:$owner")
     private fun skippedDriveBackupKey(owner: String) = stringPreferencesKey("drive_restore_skipped:$owner")
     private fun pinHashKey(owner: String) = stringPreferencesKey("pin_hash:$owner")
+    private fun pinFailuresKey(owner: String) = intPreferencesKey("pin_failures:$owner")
+    private fun pinLockedUntilKey(owner: String) = longPreferencesKey("pin_locked_until:$owner")
     private fun profile(p: Preferences) = p[K.userId]?.let {
         UserProfile(it, p[K.email].orEmpty(), p[K.name].orEmpty(), p[K.photo], p[K.googleEmail])
     }
@@ -91,9 +95,34 @@ class SettingsStore(private val context: Context) {
     }
     suspend fun setTheme(value: String) { context.dataStore.edit { it[K.theme] = value } }
     suspend fun setBiometric(value: Boolean) { context.dataStore.edit { it[K.biometric] = value } }
-    /** Stores the app-lock PIN hash for the owner; a blank hash removes the PIN. */
+    /**
+     * Stores the app-lock PIN hash for the owner; a blank hash removes the PIN.
+     * Setting, changing or removing the PIN happens inside the unlocked app
+     * (or right after a successful unlock migrates an old hash), so any PIN
+     * cooldown is cleared with it.
+     */
     suspend fun setPinHash(owner: String, hash: String) {
-        context.dataStore.edit { if (hash.isBlank()) it.remove(pinHashKey(owner)) else it[pinHashKey(owner)] = hash }
+        context.dataStore.edit {
+            if (hash.isBlank()) it.remove(pinHashKey(owner)) else it[pinHashKey(owner)] = hash
+            it.remove(pinFailuresKey(owner)); it.remove(pinLockedUntilKey(owner))
+        }
+    }
+    /** The owner's durable wrong-PIN state; it survives restarts, unlike the unlock itself. */
+    suspend fun pinAttemptState(owner: String): PinAttemptState = context.dataStore.data.first().let {
+        PinAttemptState(it[pinFailuresKey(owner)] ?: 0, it[pinLockedUntilKey(owner)] ?: 0L)
+    }
+    /** Records one wrong PIN in a single edit, so concurrent guesses cannot lose a failure. */
+    suspend fun recordPinFailure(owner: String, now: Long = System.currentTimeMillis()): PinAttemptState {
+        var next = PinAttemptState()
+        context.dataStore.edit {
+            next = PinLock.recordFailure(
+                PinAttemptState(it[pinFailuresKey(owner)] ?: 0, it[pinLockedUntilKey(owner)] ?: 0L), now)
+            it[pinFailuresKey(owner)] = next.failures; it[pinLockedUntilKey(owner)] = next.lockedUntil
+        }
+        return next
+    }
+    suspend fun clearPinAttempts(owner: String) {
+        context.dataStore.edit { it.remove(pinFailuresKey(owner)); it.remove(pinLockedUntilKey(owner)) }
     }
     suspend fun setDriveEnabled(owner: String, value: Boolean) { context.dataStore.edit { it[drive(owner)] = value } }
     suspend fun setLastSync(owner: String, value: Long) { context.dataStore.edit { it[driveTime(owner)] = value } }

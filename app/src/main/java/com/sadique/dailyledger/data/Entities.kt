@@ -183,6 +183,10 @@ data class LedgerArchiveEntity(
     val openingBalanceMinor: Long,
     val closingBalanceMinor: Long,
     val archivedAt: Long,
+    /** Net money lent in the archived window (see SalarySummary.lentNet); negative
+     * when repayments received exceeded new lending. Archives written before this
+     * column existed read back as 0 and are reconciled from loan entries on restore. */
+    @ColumnInfo(defaultValue = "0") val lentNetMinor: Long = 0,
 )
 
 /** Complete proof content stays inside the encrypted database and account backup. */

@@ -44,6 +44,7 @@ import com.sadique.dailyledger.data.SettingsStore
 import com.sadique.dailyledger.export.ExportManager
 import com.sadique.dailyledger.export.ExportPeriod
 import com.sadique.dailyledger.notifications.ExportNotifications
+import com.sadique.dailyledger.security.SystemFlowGuard
 import com.sadique.dailyledger.sync.*
 import com.sadique.dailyledger.ui.MainViewModel
 import kotlinx.coroutines.launch
@@ -77,6 +78,9 @@ fun SettingsScreen(
     pinHash: String = "",
     onSetPin: (String) -> Unit = {},
     onRemovePin: () -> Unit = {},
+    // Wraps launches that leave the app (update installer / unknown-sources
+    // settings) so the app lock can suppress its background relock.
+    runExternalIntent: (launch: () -> Unit) -> Unit = { it() },
 ) {
     val scope = rememberCoroutineScope()
     val aiEnabled by vm.aiEnabled.collectAsState()
@@ -105,7 +109,9 @@ fun SettingsScreen(
     var exportFrom by remember { mutableStateOf("") }
     var exportThrough by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var csvImportLease by remember { mutableStateOf<SystemFlowGuard.Lease?>(null) }
     val csvImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        csvImportLease?.end(); csvImportLease = null
         if (uri != null) {
             busy = true; message = null
             scope.launch {
@@ -730,16 +736,17 @@ fun SettingsScreen(
                 HorizontalDivider()
                 Text("Import transactions from CSV", style = MaterialTheme.typography.labelLarge)
                 Text("One entry per line: date, type, category, amount, note — for example: 2026-10-01, EXPENSE, Food, 1250, Lunch. A header line is skipped automatically.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedButton(onClick = { csvImportLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain")) }, enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("import-csv")) { Text("Import CSV") }
+                OutlinedButton(onClick = { csvImportLease?.end(); csvImportLease = SystemFlowGuard.begin(); try { csvImportLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain")) } catch (e: Exception) { csvImportLease?.end(); csvImportLease = null; throw e } }, enabled = !busy, modifier = Modifier.fillMaxWidth().testTag("import-csv")) { Text("Import CSV") }
             }
         }
 
-        if (matchesSetting("App info version")) enteringItem(key = "settings-info", index = 9, entranceKey = entranceVisit) {
+        if (matchesSetting("App info version update")) enteringItem(key = "settings-info", index = 9, entranceKey = entranceVisit) {
             SectionCard("App info", "Version ${com.sadique.dailyledger.BuildConfig.VERSION_NAME} (code ${com.sadique.dailyledger.BuildConfig.VERSION_CODE})") {
                 Text("Optimized for quick local data loading, backup safety and household money tracking.", style = MaterialTheme.typography.bodySmall)
                 Text("Records stay on this phone unless you use cloud backup, export, or optional Cloud AI.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("Item illustrations: Twemoji 14.0.2 by Twitter, Inc. and contributors (CC BY 4.0), plus original DailyLedger artwork.", translate = false, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("twemoji.twitter.com • creativecommons.org/licenses/by/4.0/", translate = false, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                AppUpdateSection(context, runExternalIntent)
                 OutlinedButton(onClick = { showWhatsNew = true }, modifier = Modifier.fillMaxWidth().testTag("whats-new")) { Text("What's New") }
             }
         }
