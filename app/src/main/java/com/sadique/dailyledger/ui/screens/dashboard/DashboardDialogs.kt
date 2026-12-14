@@ -194,6 +194,8 @@ internal fun DashboardSalaryDialogs(
                             Text(archive.label, fontWeight = FontWeight.SemiBold)
                             Text("Salary ${money(archive.salaryMinor)} · Other income ${money(archive.otherIncomeMinor)}", fontSize = 11.sp)
                             Text("Expenses ${money(archive.expensesMinor)} · Kameti ${money(archive.committeeMinor)} · Savings ${money(archive.savingsMinor)}", fontSize = 11.sp)
+                            if (archive.lentNetMinor > 0L) Text("Money lent ${money(archive.lentNetMinor)}", fontSize = 11.sp)
+                            else if (archive.lentNetMinor < 0L) Text("Loan repayments received ${money(-archive.lentNetMinor)}", fontSize = 11.sp)
                             Text("Closing balance ${money(archive.closingBalanceMinor)}", fontSize = 12.sp, fontWeight = FontWeight.Medium)
                         }
                     }

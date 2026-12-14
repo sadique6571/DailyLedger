@@ -1,6 +1,7 @@
 package com.sadique.dailyledger.ai
 
 import android.content.Context
+import com.sadique.dailyledger.auth.FirebaseRuntime
 import com.sadique.dailyledger.data.CategoryCatalog
 import com.sadique.dailyledger.data.TransactionDraft
 import kotlinx.coroutines.TimeoutCancellationException
@@ -53,7 +54,13 @@ class AiService(private val context: Context, private val owner: String) {
             OpenAiGateway.generate(request, provider, key, preferences.providerModel, preferences.providerBase)
         } else {
             // Gemini key directly, the user's own proxy, or the built-in proxy.
-            GeminiGateway.generate(request, key, proxyBase)
+            // A Firebase ID token is fetched only for the built-in Worker
+            // (no personal key, and no proxy or the built-in URL itself);
+            // null simply keeps today's request. It is never logged.
+            val builtIn = key.isBlank() &&
+                proxyBase.trim().trimEnd('/').let { it.isBlank() || it == GeminiGateway.BUILT_IN_PROXY }
+            GeminiGateway.generate(request, key, proxyBase,
+                if (builtIn) FirebaseRuntime.idTokenOrNull(context, owner) else null)
         }
     }
 

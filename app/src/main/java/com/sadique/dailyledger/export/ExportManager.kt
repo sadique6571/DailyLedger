@@ -42,29 +42,24 @@ object ExportManager {
         require(from == null || through == null || !from.isAfter(through)) { "Start date must be on or before end date." }
         val rows = mutableListOf("section,date,type,category,description,amount_pkr")
         repo.transactions.first().filterNot { it.privateEntry }.filter { it.isWithin(from, through) }.forEach {
-            rows += listOf("transaction", it.date, if(it.refundOf.isNotBlank())"REFUND" else it.type, it.category, it.note, plainAmount(it.amountMinor))
-                .joinToString(",") { value -> esc(value) }
+            rows += csvRow(listOf("transaction", it.date, if(it.refundOf.isNotBlank())"REFUND" else it.type, it.category, it.note, plainAmount(it.amountMinor)))
         }
         repo.savings.first().filter { it.date.isWithin(from, through) }.forEach {
-            rows += listOf("saving", it.date, it.kind, "", it.note, plainAmount(it.amountMinor))
-                .joinToString(",") { value -> esc(value) }
+            rows += csvRow(listOf("saving", it.date, it.kind, "", it.note, plainAmount(it.amountMinor)))
         }
         val loans = repo.loans.first()
         repo.loanPayments.first().filter { it.date.isWithin(from, through) }.forEach { p ->
             val who = loans.firstOrNull { it.id == p.loanId }?.person.orEmpty()
-            rows += listOf("loan_payment", p.date, "", who, p.note, plainAmount(p.amountMinor))
-                .joinToString(",") { value -> esc(value) }
+            rows += csvRow(listOf("loan_payment", p.date, "", who, p.note, plainAmount(p.amountMinor)))
         }
         val committees = repo.committees.first().associateBy { it.id }
         repo.committeePayments.first().filter { it.month.isWithin(from, through) }.forEach { p ->
             val name = committees[p.committeeId]?.name.orEmpty()
-            rows += listOf("kameti_payment", p.month, "PAYMENT", name, "Installment #${p.installmentNumber}", plainAmount(p.amountMinor))
-                .joinToString(",") { value -> esc(value) }
+            rows += csvRow(listOf("kameti_payment", p.month, "PAYMENT", name, "Installment #${p.installmentNumber}", plainAmount(p.amountMinor)))
         }
         repo.committeeReceipts.first().filter { it.date.orEmpty().isWithin(from, through) }.forEach { r ->
             val name = committees[r.committeeId]?.name.orEmpty()
-            rows += listOf("kameti_receiving", r.date.orEmpty(), "RECEIVED", name, r.note, plainAmount(r.amountMinor))
-                .joinToString(",") { value -> esc(value) }
+            rows += csvRow(listOf("kameti_receiving", r.date.orEmpty(), "RECEIVED", name, r.note, plainAmount(r.amountMinor)))
         }
         save(context, "DailyLedger-${stamp()}.csv", "text/csv", rows.joinToString("\n").toByteArray(Charsets.UTF_8))
     }
@@ -258,7 +253,9 @@ object ExportManager {
     private fun String.isWithin(from: LocalDate?, through: LocalDate?) = inStatementPeriod(from, through)
 
     private fun TransactionEntity.isWithin(from: LocalDate?, through: LocalDate?) = date.isWithin(from, through)
-    private fun esc(value: String): String = "\"" + value.replace("\"", "\"\"") + "\""
+    /** Text fields are formula-neutralized; the trailing amount stays a plain number. */
+    private fun csvRow(fields: List<String>): String =
+        fields.dropLast(1).joinToString(",") { csvTextField(it) } + "," + csvAmountField(fields.last())
 
     private const val PAGE_WIDTH = 595
     private const val PAGE_HEIGHT = 842

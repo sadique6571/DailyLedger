@@ -47,6 +47,13 @@ class SpendingInsightsTest {
  @Test fun noOtherAccountsOrFutureRows(){val s=SpendingInsights.calculate("me",listOf(tx("a","2026-10-01",10000),tx("b","2026-10-01",99999,owner="other"),tx("c","2026-10-07",99999)),LocalDate.parse("2026-10-06"));assertEquals(10000L,s.summary.expenses);assertEquals(1,s.count)}
  @Test fun onlyOptionalSpendingReduced(){val s=SpendingInsights.calculate("me",listOf(tx("a","2026-10-01",100000,"Restaurant"),tx("b","2026-10-01",500000,"Medicines")),LocalDate.parse("2026-10-06"));assertTrue(s.tips.single{it.title=="Bachat ka ek option"}.detail.contains("Rs 200"))}
  @Test fun noFakeComparisonWithoutHistory(){val s=SpendingInsights.calculate("me",listOf(tx("a","2026-10-01",10000)),LocalDate.parse("2026-10-06"));assertTrue(s.tips.any{it.title=="Comparison ke liye data chahiye"});assertFalse(s.tips.any{it.title=="Kharchay mein izafa"})}
+ @Test fun netMoneyLentIgnoresOtherAccountsLoans(){
+  val october=LocalDate.parse("2026-10-05").atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+  val s=SpendingInsights.calculate("me",listOf(tx("salary","2026-10-01",100000,"Salary",type="INCOME")),LocalDate.parse("2026-10-06"),
+   loans=listOf(LoanEntity("mine","me","LENT","Ali",10000,null,"",october),LoanEntity("theirs","other","LENT","Bilal",99999,null,"",october)),
+   loanPayments=listOf(LoanPaymentEntity("p","other","theirs",5000,"2026-10-05","",october)))
+  assertEquals(10000L,s.summary.lentNet);assertEquals(90000L,s.summary.remaining)
+ }
  @Test fun essentialFoodAndFutureSavingsAreNotOptionalSpend() {
   val today=LocalDate.parse("2026-10-06")
   val s=SpendingInsights.calculate("me",listOf(tx("salary","2026-10-01",100000,"Salary",type="INCOME"),tx("pet","2026-10-01",10000,"Pet food")),today,savings=listOf(SavingEntity("future","me","DIRECT",50000,"2026-10-08","",1),SavingEntity("now","me","DIRECT",10000,"2026-10-01","",1)))

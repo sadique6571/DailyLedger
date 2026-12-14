@@ -23,7 +23,7 @@ class PaymentProofTest {
         try {
             val source=LedgerRepository(db,"source");val id=payment(source);val bytes=pdf(1_500_000)
             source.savePaymentProofData(id,"loan",bytes)
-            val json=source.exportJson();assertEquals(11,JSONObject(json).getInt("version"))
+            val json=source.exportJson();assertEquals(12, JSONObject(json).getInt("version"))
             val dest=LedgerRepository(db,"destination");dest.importJson(json)
             val proof=dest.validProofs().single();assertTrue(proof.id.startsWith("destination:"));assertTrue(proof.paymentId.startsWith("destination:"))
             assertArrayEquals(bytes,proofBytes(proof));assertEquals(0,LedgerRepository(db,"other").validProofs().size)
@@ -49,7 +49,7 @@ class PaymentProofTest {
         r.finance.saveEntry("EXPENSE",100,"Milk","Keep","2026-10-19",account="Bank",privateEntry=true)
         first.close()
         android.database.sqlite.SQLiteDatabase.openDatabase(context.getDatabasePath(name).path,null,0).use{it.execSQL("DROP TABLE payment_proofs");it.execSQL("DROP TABLE payment_proof_chunks");it.version=10}
-        val db=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_10_11).build()
+        val db=Room.databaseBuilder(context,AppDatabase::class.java,name).addMigrations(AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12).build()
         try {
             val repo=LedgerRepository(db,"o");assertEquals("Bank",db.ledgerDao().transactionsNow("o").single().account);assertTrue(db.ledgerDao().transactionsNow("o").single().privateEntry)
             val bytes=pdf(MAX_PROOF_BYTES);repo.savePaymentProofData(id,"loan",bytes);repo.savePaymentProofData(id,"loan",bytes)

@@ -80,14 +80,10 @@ class LedgerRepository(private val db: AppDatabase, val ownerId: String,
         val periodStart = LocalDate.ofInstant(java.time.Instant.ofEpochMilli(cycle.startAt), zone)
         val periodEnd = LocalDate.ofInstant(java.time.Instant.ofEpochMilli(now), zone)
         dao.insertLedgerArchive(
-            LedgerArchiveEntity(
+            summary.toArchive(
                 id = "$ownerId:archive:$key", ownerId = ownerId, archiveKey = key,
                 label = "Salary cycle $periodStart to $periodEnd",
-                startAt = cycle.startAt, endAt = now, salaryMinor = summary.salary,
-                otherIncomeMinor = summary.otherIncome, expensesMinor = Math.addExact(summary.expenses, summary.udharPayments),
-                committeeMinor = summary.committeeContributions, savingsMinor = summary.savingsContributions,
-                openingBalanceMinor = summary.openingBalanceMinor, closingBalanceMinor = summary.remaining,
-                archivedAt = now,
+                startAt = cycle.startAt, endAt = now, archivedAt = now,
             ),
         )
         dao.upsertLedgerCycle(LedgerCycleEntity(ownerId, startedAt, summary.remaining))
@@ -110,14 +106,12 @@ class LedgerRepository(private val db: AppDatabase, val ownerId: String,
             it.date.startsWith("$month-") && it.createdAt in calendarStart until calendarEnd
         }
         val summary = monthlySalarySummary(monthTransactions, month.toString(), monthCommitteePayments, monthSavings, monthCreditPayments, loans = dao.loansNow(ownerId), loanPayments = dao.loanPaymentsNow(ownerId))
+        // monthlySalarySummary has no opening balance, so the archive opens at 0.
         dao.insertLedgerArchive(
-            LedgerArchiveEntity(
+            summary.toArchive(
                 id = "$ownerId:archive:$key", ownerId = ownerId, archiveKey = key,
                 label = month.toString(), startAt = calendarStart, endAt = calendarEnd,
-                salaryMinor = summary.salary, otherIncomeMinor = summary.otherIncome,
-                expensesMinor = Math.addExact(summary.expenses, summary.udharPayments), committeeMinor = summary.committeeContributions,
-                savingsMinor = summary.savingsContributions, openingBalanceMinor = 0L,
-                closingBalanceMinor = summary.remaining, archivedAt = now,
+                archivedAt = now,
             ),
         )
         true
@@ -469,7 +463,9 @@ class LedgerRepository(private val db: AppDatabase, val ownerId: String,
             YearMonth.now().atDay(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli(),
             0L,
         ).also { dao.insertLedgerCycle(it) }
-        val root = JSONObject().put("version", 11).put("ownerId", ownerId).put("exportedAt", System.currentTimeMillis())
+        // Version 12 adds each archive's signed lentNetMinor, the term its closing
+        // balance always included but version 11 rows did not store.
+        val root = JSONObject().put("version", 12).put("ownerId", ownerId).put("exportedAt", System.currentTimeMillis())
         root.put("paymentProofs", JSONArray().apply { validProofs().sortedBy { ownedId(it.id) }.forEach { x ->
             put(JSONObject().put("id",ownedId(x.id)).put("paymentId",ownedId(x.paymentId)).put("kind",x.kind)
                 .put("mimeType",x.mimeType).put("data",x.data).put("sizeBytes",x.sizeBytes).put("createdAt",x.createdAt))
@@ -497,7 +493,7 @@ class LedgerRepository(private val db: AppDatabase, val ownerId: String,
                     .put("otherIncomeMinor", x.otherIncomeMinor).put("expensesMinor", x.expensesMinor)
                     .put("committeeMinor", x.committeeMinor).put("savingsMinor", x.savingsMinor)
                     .put("openingBalanceMinor", x.openingBalanceMinor).put("closingBalanceMinor", x.closingBalanceMinor)
-                    .put("archivedAt", x.archivedAt))
+                    .put("archivedAt", x.archivedAt).put("lentNetMinor", x.lentNetMinor))
             }
         })
         root.put("aiLearning", learningSnapshot().json())
@@ -537,7 +533,7 @@ class LedgerRepository(private val db: AppDatabase, val ownerId: String,
     suspend fun importJson(json: String) = db.withTransaction {
         val root = JSONObject(json)
         val version = root.optInt("version")
-        require(version in 1..11) { "Unsupported backup version. Update the app to restore it." }
+        require(version in 1..12) { "Unsupported backup version. Update the app to restore it." }
         if(version<10) {
             val currentWorkspace=profileSnapshot().workspace
             require(currentWorkspace.items.none { it.kind in listOf(FinanceKind.ACCOUNT,FinanceKind.TRANSFER,FinanceKind.ADJUSTMENT,FinanceKind.REIMBURSEMENT,FinanceKind.CLAIM_RECEIPT,FinanceKind.GOAL_CONTRIBUTION) || it.transactionId.isNotBlank() } && dao.transactionsNow(ownerId).none { it.privateEntry || it.account!="Cash" || it.quantity.isNotBlank() || it.refundOf.isNotBlank() }) { "This older backup does not include your Money tools/private data. Use a current backup to protect it." }
@@ -643,8 +639,27 @@ class LedgerRepository(private val db: AppDatabase, val ownerId: String,
         require(dao.transactionsNow(ownerId).size == restoredTransactions.size) {
             "Not all transactions were restored. Your local data was not changed."
         }
-        dao.insertLoans(loans.objects().map { o -> LoanEntity(ownedId(o.getString("id")),ownerId,o.getString("direction"),o.optString("person"),o.getLong("principalMinor"),o.optString("dueDate").takeIf{it.isNotBlank()&&it!="null"},o.optString("note"),o.getLong("createdAt"),o.optBoolean("closed"),o.optString("phone"),o.optString("whatsapp")) })
-        dao.insertLoanPayments(lp.objects().map { o -> LoanPaymentEntity(ownedId(o.getString("id")),ownerId,ownedId(o.getString("loanId")),o.getLong("amountMinor"),o.getString("date"),o.optString("note"),o.getLong("createdAt"),o.optString("method","Cash")) })
+        // Loan entries are validated like udhar ones: archive reconciliation below
+        // recomputes net money lent from them, so they must be app-shaped first.
+        val restoredLoans = loans.objects().map { o -> LoanEntity(ownedId(o.getString("id")),ownerId,o.getString("direction"),o.optString("person"),o.getLong("principalMinor"),o.optString("dueDate").takeIf{it.isNotBlank()&&it!="null"},o.optString("note"),o.getLong("createdAt"),o.optBoolean("closed"),o.optString("phone"),o.optString("whatsapp")) }
+        require(restoredLoans.map { it.id }.distinct().size == restoredLoans.size) { "Duplicate loans in backup." }
+        restoredLoans.forEach { loan ->
+            require(loan.direction == "BORROWED" || loan.direction == "LENT") { "Invalid loan direction in backup." }
+            require(loan.principalMinor > 0L) { "Invalid loan amount in backup." }
+            loan.dueDate?.let { LocalDate.parse(it) }
+        }
+        dao.insertLoans(restoredLoans)
+        val restoredLoanPayments = lp.objects().map { o -> LoanPaymentEntity(ownedId(o.getString("id")),ownerId,ownedId(o.getString("loanId")),o.getLong("amountMinor"),o.getString("date"),o.optString("note"),o.getLong("createdAt"),o.optString("method","Cash")) }
+        require(restoredLoanPayments.map { it.id }.distinct().size == restoredLoanPayments.size) { "Duplicate loan payments in backup." }
+        restoredLoanPayments.forEach { payment ->
+            require(payment.amountMinor > 0L && restoredLoans.any { it.id == payment.loanId }) { "Invalid loan payment in backup." }
+            LocalDate.parse(payment.date)
+        }
+        restoredLoanPayments.groupBy { it.loanId }.forEach { (loanId, rows) ->
+            val loan = restoredLoans.first { it.id == loanId }
+            require(rows.fold(0L) { total, payment -> Math.addExact(total, payment.amountMinor) } <= loan.principalMinor) { "Loan payments exceed the loan amount in backup." }
+        }
+        dao.insertLoanPayments(restoredLoanPayments)
         val restoredCreditPurchases = creditPurchases.objects().map { o -> CreditPurchaseEntity(ownedId(o.getString("id")),ownerId,o.optString("creditor","Unknown shop/person"),o.optString("item","Saman"),o.getLong("amountMinor"),o.optString("category","Other"),o.getString("purchaseDate"),o.optString("dueDate").takeIf{it.isNotBlank()&&it!="null"},o.optString("note"),o.getLong("createdAt"),o.optBoolean("closed"),o.optString("phone"),o.optString("whatsapp")) }
         require(restoredCreditPurchases.map { it.id }.distinct().size == restoredCreditPurchases.size) { "Duplicate udhar purchases in backup." }
         restoredCreditPurchases.forEach { c -> CreditDraft(c.creditor, c.item, c.amountMinor, c.category, c.purchaseDate, c.dueDate, c.note, c.phone, c.whatsapp).validated() }
@@ -685,27 +700,25 @@ class LedgerRepository(private val db: AppDatabase, val ownerId: String,
                 expensesMinor = o.getLong("expensesMinor"), committeeMinor = o.getLong("committeeMinor"),
                 savingsMinor = o.getLong("savingsMinor"), openingBalanceMinor = o.getLong("openingBalanceMinor"),
                 closingBalanceMinor = o.getLong("closingBalanceMinor"), archivedAt = o.getLong("archivedAt"),
+                // Version 11 and older never stored the net-lent term; it is
+                // reconciled from the loan entries below, never assumed.
+                lentNetMinor = if (version >= 12) o.getLong("lentNetMinor") else 0L,
             )
         } else emptyList()
         require(restoredArchives.map { it.archiveKey }.distinct().size == restoredArchives.size) { "Duplicate archived periods in backup." }
-        restoredArchives.forEach { archive ->
+        val checkedArchives = restoredArchives.map { archive ->
             require(archive.archiveKey.isNotBlank() && archive.startAt <= archive.endAt)
             require(listOf(archive.salaryMinor, archive.otherIncomeMinor, archive.committeeMinor, archive.savingsMinor).all { it >= 0L })
             require(if(version>=10) archive.expensesMinor in -1_000_000_000_000_000L..1_000_000_000_000_000L else archive.expensesMinor>=0L)
-            val expensesAndContributions = Math.addExact(archive.expensesMinor, Math.addExact(archive.committeeMinor, archive.savingsMinor))
-            val expected = Math.subtractExact(
-                Math.addExact(Math.addExact(archive.openingBalanceMinor, archive.salaryMinor), if (version >= 6) archive.otherIncomeMinor else 0L),
-                expensesAndContributions,
-            )
-            val legacyExpected = Math.subtractExact(
-                Math.addExact(archive.openingBalanceMinor, archive.salaryMinor),
-                expensesAndContributions,
-            )
-            require(archive.closingBalanceMinor == expected || (version >= 6 && archive.closingBalanceMinor == legacyExpected)) {
+            require(archive.lentNetMinor in -1_000_000_000_000_000L..1_000_000_000_000_000L)
+            // Fills in the net-lent term version 11 archives omitted when the loan
+            // entries prove it exactly; unexplained totals still reject the whole
+            // backup inside this transaction, leaving local data unchanged.
+            requireNotNull(reconciledArchive(archive, version, restoredLoans, restoredLoanPayments)) {
                 "Archived balance does not match its totals."
             }
         }
-        dao.insertLedgerArchives(restoredArchives)
+        dao.insertLedgerArchives(checkedArchives)
 
         val savedCommittees = dao.committeesNow(ownerId)
         savedCommittees.forEach { require(it.shares > 0 && it.totalInstallments > 0 && it.monthlyAmountMinor > 0); it.expectedPayout() }

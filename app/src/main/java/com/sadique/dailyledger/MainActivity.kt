@@ -37,17 +37,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.sadique.dailyledger.auth.AccountManager
 import com.sadique.dailyledger.auth.friendlyAuthError
 import com.sadique.dailyledger.data.AppDatabase
 import com.sadique.dailyledger.data.SettingsStore
+import com.sadique.dailyledger.security.AppLockGate
 import com.sadique.dailyledger.security.Biometrics
+import com.sadique.dailyledger.security.SystemFlowGuard
 import com.sadique.dailyledger.ui.DailyLedgerApp
 import com.sadique.dailyledger.ui.DailyLedgerTheme
 import com.sadique.dailyledger.ui.CardEntrance
@@ -61,12 +66,20 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
 class MainActivity : FragmentActivity() {
-    private val notifyPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private var notifyLease: SystemFlowGuard.Lease? = null
+    private val notifyPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        notifyLease?.end(); notifyLease = null
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (Build.VERSION.SDK_INT >= 33) notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        if (Build.VERSION.SDK_INT >= 33) {
+            // Our own permission sheet must not count as leaving the app
+            // (a rotation re-runs this while the session is unlocked).
+            notifyLease = SystemFlowGuard.begin()
+            notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
 
         setContent {
             val settings = remember { SettingsStore(applicationContext) }
@@ -89,11 +102,48 @@ class MainActivity : FragmentActivity() {
             val loaded by settings.all.collectAsStateWithLifecycle(null)
             val current = loaded
             LaunchedEffect(current?.user?.id, current?.biometric) { com.sadique.dailyledger.widget.LedgerWidget.refresh(applicationContext) }
-            var unlocked by remember { mutableStateOf(false) }
+            val scope = rememberCoroutineScope()
+            // The unlock lives in AppLockGate (process memory), so rotation keeps
+            // this session while process death always starts locked. This state
+            // only mirrors it for Compose.
+            var unlockedOwner by remember { mutableStateOf(AppLockGate.unlockedOwner) }
             var unlockParty by remember { mutableStateOf(false) }
-            LaunchedEffect(current != null) {
-                if (current != null) unlocked = !current.biometric && current.pinHash.isBlank()
+            LaunchedEffect(sessionReady, current?.user?.id, current != null) {
+                if (!sessionReady) return@LaunchedEffect
+                val snapshot = current ?: return@LaunchedEffect
+                val user = snapshot.user
+                when {
+                    user == null -> { AppLockGate.lock(); unlockedOwner = null; unlockParty = false }
+                    AppLockGate.unlockedOwner == user.id -> unlockedOwner = user.id
+                    // No lock configured: this session counts as unlocked, so
+                    // turning a PIN or biometrics on does not lock the user out
+                    // of the Settings screen they are standing on.
+                    !snapshot.biometric && snapshot.pinHash.isBlank() -> {
+                        AppLockGate.markUnlocked(user.id); unlockedOwner = user.id
+                    }
+                    else -> { AppLockGate.lock(); unlockedOwner = null }
+                }
             }
+            val currentState = rememberUpdatedState(current)
+            DisposableEffect(Unit) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_START -> SystemFlowGuard.onForeground()
+                        Lifecycle.Event.ON_STOP -> {
+                            val snapshot = currentState.value
+                            val lockConfigured = snapshot != null && snapshot.user != null &&
+                                (snapshot.biometric || snapshot.pinHash.isNotBlank())
+                            if (AppLockGate.onBackground(lockConfigured, isChangingConfigurations)) {
+                                unlockedOwner = null; unlockParty = false
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+                lifecycle.addObserver(observer)
+                onDispose { lifecycle.removeObserver(observer) }
+            }
+            val unlocked = current?.user?.id?.let { it == unlockedOwner } ?: false
 
             val displayPrefs = remember { com.sadique.dailyledger.ui.DisplayPreferences(applicationContext) }
             val privatePresent by androidx.compose.runtime.produceState(false, current?.user?.id, sessionReady) {
@@ -120,8 +170,19 @@ class MainActivity : FragmentActivity() {
                         }
                         current == null || !sessionReady -> LoadingScreen()
                         current.user == null -> AuthGate()
-                        unlockParty && !unlocked -> UnlockSuccess { unlocked = true; unlockParty = false }
-                        (current.biometric || current.pinHash.isNotBlank()) && !unlocked -> Locked(current.pinHash, current.biometric) { unlockParty = true }
+                        unlockParty && unlocked -> UnlockSuccess { unlockParty = false }
+                        (current.biometric || current.pinHash.isNotBlank()) && !unlocked -> Locked(
+                            current.pinHash, current.biometric, current.user.id, settings,
+                        ) {
+                            AppLockGate.markUnlocked(current.user.id)
+                            unlockedOwner = current.user.id; unlockParty = true
+                            // Any successful unlock ends the PIN cooldown.
+                            scope.launch {
+                                try { settings.clearPinAttempts(current.user.id) }
+                                catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { }
+                            }
+                        }
                         !displayPrefs.onboardingSeen -> com.sadique.dailyledger.ui.screens.OnboardingScreen(onDone = { displayPrefs.updateOnboardingSeen(true) })
                         else -> DailyLedgerApp(
                             user = current.user,
@@ -133,7 +194,19 @@ class MainActivity : FragmentActivity() {
                             lastSync = current.lastSync,
                             driveStatus = current.driveStatus,
                             transactionSounds = current.transactionSounds,
-                            onLogout = {},
+                            // A real sign-out, so the load-error screen's Sign out
+                            // works too. Settings signs out first and then calls
+                            // this; AccountManager.signOut is safe to run again.
+                            onLogout = {
+                                AppLockGate.lock(); unlockedOwner = null; unlockParty = false
+                                scope.launch {
+                                    try { account.signOut() }
+                                    catch (e: CancellationException) { throw e }
+                                    catch (_: Exception) {
+                                        android.widget.Toast.makeText(this@MainActivity, "Could not sign out. Try again.", android.widget.Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            },
                         )
                     }
                 }
@@ -220,36 +293,57 @@ class MainActivity : FragmentActivity() {
     }
 
     @Composable
-    private fun Locked(pinHash: String, biometricEnabled: Boolean, onUnlock: () -> Unit) {
+    private fun Locked(pinHash: String, biometricEnabled: Boolean, ownerId: String, settings: SettingsStore, onUnlock: () -> Unit) {
         val authenticators = remember { Biometrics.pick(this) }
+        // Held while the system prompt is up, so the prompt (or the device
+        // credential screen behind it) stopping this activity is not read
+        // as the user leaving the app. Also the duplicate-prompt guard.
+        val promptLease = remember { mutableStateOf<SystemFlowGuard.Lease?>(null) }
+        fun endPrompt() { promptLease.value?.end(); promptLease.value = null }
         val prompt = remember {
             BiometricPrompt(
                 this,
                 ContextCompat.getMainExecutor(this),
                 object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        endPrompt()
                         onUnlock()
+                    }
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        endPrompt()
                     }
                 },
             )
         }
+        DisposableEffect(Unit) { onDispose { endPrompt() } }
         val start: () -> Unit = {
-            if (authenticators == null) {
-                // No screen lock / biometrics enrolled on this device: never trap the user out of their data,
-                // unless a PIN is set — then the PIN field below is the way in.
-                if (pinHash.isBlank()) onUnlock()
-            } else {
-                val info = BiometricPrompt.PromptInfo.Builder()
-                    .setTitle("Unlock Daily Ledger")
-                    .setSubtitle("Use biometrics or your device credential")
-                    .setAllowedAuthenticators(authenticators)
-                    .build()
-                prompt.authenticate(info)
+            // Biometrics the user never enabled in this app must not open a
+            // PIN-only lock, however the device itself is set up.
+            if (biometricEnabled) {
+                if (authenticators == null) {
+                    // No screen lock / biometrics enrolled on this device: never trap the user out of their data,
+                    // unless a PIN is set — then the PIN field below is the way in.
+                    if (pinHash.isBlank()) onUnlock()
+                } else if (promptLease.value == null) {
+                    promptLease.value = SystemFlowGuard.begin()
+                    val info = BiometricPrompt.PromptInfo.Builder()
+                        .setTitle("Unlock Daily Ledger")
+                        .setSubtitle("Use biometrics or your device credential")
+                        .setAllowedAuthenticators(authenticators)
+                        .build()
+                    try { prompt.authenticate(info) }
+                    catch (_: Exception) { endPrompt() /* The button below can try again. */ }
+                }
             }
         }
+        // The one automatic prompt. LockedScreen does not start its own.
         LaunchedEffect(Unit) { start() }
         Box(Modifier.fillMaxSize().safeDrawingPadding()) {
-            LockedScreen(unlock = start, pinHash = pinHash, showBiometric = biometricEnabled, onPinUnlock = onUnlock)
+            LockedScreen(
+                unlock = start, pinHash = pinHash,
+                showBiometric = biometricEnabled && authenticators != null,
+                onPinUnlock = onUnlock, ownerId = ownerId, settings = settings,
+            )
         }
     }
 }

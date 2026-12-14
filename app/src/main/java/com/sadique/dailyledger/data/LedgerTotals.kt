@@ -80,11 +80,7 @@ fun monthlySalarySummary(
     loanPayments: List<LoanPaymentEntity> = emptyList(),
 ): SalarySummary {
     val current = transactions.filter { it.date.startsWith("$month-") }
-    // LoanEntity carries no date string, only createdAt millis — mirror
-    // chargesSalaryBalance and derive the month from createdAt.
-    val inMonth: (Long) -> Boolean = { createdAt ->
-        runCatching { YearMonth.from(Instant.ofEpochMilli(createdAt).atZone(ZoneId.systemDefault())).toString() == month }.getOrDefault(false)
-    }
+    val inMonth: (Long) -> Boolean = { createdAt -> createdInMonth(createdAt, month) }
     return SalarySummary(
         salary = current.filter { it.isSalary() }.sumOf { it.amountMinor },
         expenses = current.filter { it.type == "EXPENSE" }.sumOf { it.expenseEffect() },
@@ -94,6 +90,83 @@ fun monthlySalarySummary(
         udharPayments = creditPayments.filter { it.date.startsWith("$month-") }.sumOf { it.amountMinor },
         lentNet = lentNetMinor(loans, loanPayments, inMonth),
     )
+}
+
+/** LoanEntity carries no date string, only createdAt millis — mirror
+ * chargesSalaryBalance and derive the month from createdAt. */
+private fun createdInMonth(createdAt: Long, month: String): Boolean =
+    runCatching { YearMonth.from(Instant.ofEpochMilli(createdAt).atZone(ZoneId.systemDefault())).toString() == month }.getOrDefault(false)
+
+/** The one closing-balance identity every archive must satisfy, in paisa:
+ * opening + salary + other income − expenses (udhar payments included) − kameti
+ * − savings − net money lent. [includeOtherIncome] is false only for backups and
+ * archives written before other income entered the balance. */
+fun LedgerArchiveEntity.canonicalClosingMinor(
+    includeOtherIncome: Boolean = true,
+    lentNet: Long = lentNetMinor,
+): Long = Math.subtractExact(
+    Math.addExact(Math.addExact(openingBalanceMinor, salaryMinor), if (includeOtherIncome) otherIncomeMinor else 0L),
+    Math.addExact(Math.addExact(expensesMinor, Math.addExact(committeeMinor, savingsMinor)), lentNet),
+)
+
+/** Builds an archive row from a summary so no term of [SalarySummary.remaining]
+ * can be dropped on the way to storage. Udhar payments stay inside expenses, as
+ * they always have; net money lent keeps its own signed column. */
+fun SalarySummary.toArchive(
+    id: String, ownerId: String, archiveKey: String, label: String,
+    startAt: Long, endAt: Long, archivedAt: Long,
+): LedgerArchiveEntity = LedgerArchiveEntity(
+    id = id, ownerId = ownerId, archiveKey = archiveKey, label = label,
+    startAt = startAt, endAt = endAt, salaryMinor = salary,
+    otherIncomeMinor = otherIncome, expensesMinor = Math.addExact(expenses, udharPayments),
+    committeeMinor = committeeContributions, savingsMinor = savingsContributions,
+    openingBalanceMinor = openingBalanceMinor, closingBalanceMinor = remaining,
+    archivedAt = archivedAt, lentNetMinor = lentNet,
+).also { check(it.closingBalanceMinor == it.canonicalClosingMinor()) { "Archive totals do not add up." } }
+
+/** Net money lent inside the window an archive was generated from, recomputed from
+ * loan entries with exactly the selection archive creation used: a salary cycle
+ * counts createdAt in startAt..endAt, a calendar month counts the createdAt month.
+ * Null when the archive key does not identify one of those app-generated windows. */
+private fun LedgerArchiveEntity.entryLentNetMinor(loans: List<LoanEntity>, payments: List<LoanPaymentEntity>): Long? {
+    val own = loans.filter { it.ownerId == ownerId }
+    val ownPayments = payments.filter { it.ownerId == ownerId }
+    return when {
+        archiveKey == "cycle:$startAt" -> lentNetMinor(own, ownPayments) { it in startAt..endAt }
+        archiveKey.startsWith("calendar:") -> archiveKey.removePrefix("calendar:")
+            .takeIf { runCatching { YearMonth.parse(it) }.isSuccess }
+            ?.let { month -> lentNetMinor(own, ownPayments) { createdInMonth(it, month) } }
+        else -> null
+    }
+}
+
+/** Validates a restored archive, repairing only the one known app-generated gap.
+ *
+ * Backups from version 11 on can hold archives whose closing balance already
+ * subtracts net money lent (lentNet entered [SalarySummary.remaining] then) while
+ * the row itself stored no such term, so the totals looked inconsistent and the
+ * whole restore was rejected. When the loan entries in the same backup recompute
+ * a net-lent amount that makes the identity hold exactly, that amount is the
+ * missing term and the archive is restored with it filled in. Anything else —
+ * a closing balance no entry selection explains, such as a corrupted field or a
+ * loan deleted after archiving — returns null so the caller rejects the backup
+ * instead of inventing a balancing figure. */
+fun reconciledArchive(
+    archive: LedgerArchiveEntity,
+    backupVersion: Int,
+    loans: List<LoanEntity>,
+    loanPayments: List<LoanPaymentEntity>,
+): LedgerArchiveEntity? {
+    val includeOtherIncome = backupVersion >= 6
+    if (archive.closingBalanceMinor == archive.canonicalClosingMinor(includeOtherIncome)) return archive
+    // Archives written before other income entered the balance (also before
+    // net money lent did), carried forward into newer backups.
+    if (includeOtherIncome && archive.lentNetMinor == 0L &&
+        archive.closingBalanceMinor == archive.canonicalClosingMinor(includeOtherIncome = false, lentNet = 0L)) return archive
+    if (backupVersion < 11) return null
+    val lent = archive.entryLentNetMinor(loans, loanPayments) ?: return null
+    return archive.copy(lentNetMinor = lent)
+        .takeIf { it.closingBalanceMinor == it.canonicalClosingMinor(includeOtherIncome) }
 }
 
 fun CommitteeEntity.monthlyContribution(): Long =

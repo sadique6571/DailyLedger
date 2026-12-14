@@ -144,6 +144,105 @@ class LedgerTotalsTest {
         assertEquals(6000000L, c.expectedPayout())
         assertEquals("Not received", committeeBalance(c, emptyList()).status)
     }
+    private fun localTime(day: String) =
+        java.time.LocalDate.parse(day).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+    /** Every cash term at once: salary, other income, a refunded expense, udhar
+     * payment, kameti, savings, new lending and repayments on two loans. */
+    private fun cycleArchiveFixture(): Triple<LedgerArchiveEntity, List<LoanEntity>, List<LoanPaymentEntity>> {
+        val start = localTime("2026-10-01"); val now = localTime("2026-10-31")
+        fun at(day: String) = localTime(day) + 3_600_000
+        val loans = listOf(
+            LoanEntity("lent", "owner", "LENT", "Ali", 15000, null, "", at("2026-10-05")),
+            LoanEntity("older", "owner", "LENT", "Bilal", 9000, null, "", at("2026-08-05")),
+            LoanEntity("borrowed", "owner", "BORROWED", "Chacha", 99999, null, "", at("2026-10-06")),
+        )
+        val payments = listOf(
+            LoanPaymentEntity("p1", "owner", "lent", 5000, "2026-10-20", "", at("2026-10-20")),
+            LoanPaymentEntity("p2", "owner", "older", 2000, "2026-10-21", "", at("2026-10-21")),
+            LoanPaymentEntity("p3", "owner", "borrowed", 4000, "2026-10-22", "", at("2026-10-22")),
+        )
+        val summary = ledgerCycleSummary(
+            listOf(
+                tx("INCOME", 100000, "Salary").copy(id = "salary", createdAt = at("2026-10-01")),
+                tx("INCOME", 5000, "Bonus").copy(id = "bonus", createdAt = at("2026-10-02")),
+                tx("EXPENSE", 20000, "Food").copy(id = "food", createdAt = at("2026-10-03")),
+                tx("EXPENSE", 3000, "Food").copy(id = "refund", createdAt = at("2026-10-04"), refundOf = "food"),
+            ),
+            listOf(CommitteePaymentEntity("cp", "owner", "c", 1, "2026-10", 4000, at("2026-10-10"))),
+            listOf(SavingEntity("s", "owner", "DIRECT", 6000, "2026-10-11", "", at("2026-10-11"))),
+            LedgerCycleEntity("owner", start, 1000), now,
+            creditPayments = listOf(CreditPaymentEntity("udhar", "owner", "credit", 2500, "2026-10-12", "", at("2026-10-12"), "Cash")),
+            loans = loans, loanPayments = payments,
+        )
+        assertEquals(8000L, summary.lentNet) // 15000 given − 5000 − 2000 returned; borrowed stays separate
+        assertEquals(68500L, summary.remaining)
+        return Triple(summary.toArchive("owner:archive:cycle:$start", "owner", "cycle:$start",
+            "Salary cycle", start, now, now), loans, payments)
+    }
+
+    @Test fun appGeneratedCycleArchiveStoresEveryTermOfItsClosingBalance() {
+        val (archive, loans, payments) = cycleArchiveFixture()
+        assertEquals(19500L, archive.expensesMinor) // 20000 − 3000 refund + 2500 udhar payment
+        assertEquals(8000L, archive.lentNetMinor)
+        assertEquals(archive.closingBalanceMinor, archive.canonicalClosingMinor())
+        // A current backup validates as stored, even if entries change afterwards.
+        assertEquals(archive, reconciledArchive(archive, 12, emptyList(), emptyList()))
+        assertEquals(archive, reconciledArchive(archive, 12, loans, payments))
+    }
+
+    @Test fun legacyArchiveMissingNetLentIsRepairedOnlyWhenLoanEntriesProveIt() {
+        val (archive, loans, payments) = cycleArchiveFixture()
+        val legacy = archive.copy(lentNetMinor = 0) // exactly what version 11 wrote
+        assertNotEquals(legacy.closingBalanceMinor, legacy.canonicalClosingMinor())
+        assertEquals(archive, reconciledArchive(legacy, 11, loans, payments))
+        // The same row re-exported by a newer app before any restore also heals.
+        assertEquals(archive, reconciledArchive(legacy, 12, loans, payments))
+        // Another account's loans never explain this archive.
+        assertNull(reconciledArchive(legacy, 11, loans.map { it.copy(ownerId = "other") },
+            payments.map { it.copy(ownerId = "other") }))
+        // Backups from before net money lent entered the balance get no repair.
+        assertNull(reconciledArchive(legacy, 10, loans, payments))
+    }
+
+    @Test fun unexplainedArchiveTotalsAreRejectedInsteadOfBalancedByGuesswork() {
+        val (archive, loans, payments) = cycleArchiveFixture()
+        val legacy = archive.copy(lentNetMinor = 0)
+        assertNull(reconciledArchive(legacy.copy(closingBalanceMinor = legacy.closingBalanceMinor + 1), 11, loans, payments))
+        assertNull(reconciledArchive(legacy.copy(salaryMinor = legacy.salaryMinor + 100), 11, loans, payments))
+        // Loan deleted after archiving: the entries no longer prove the missing term.
+        assertNull(reconciledArchive(legacy, 11, emptyList(), emptyList()))
+        // A key that is not an app-generated window is ambiguous.
+        assertNull(reconciledArchive(legacy.copy(archiveKey = "manual"), 11, loans, payments))
+    }
+
+    @Test fun calendarArchiveWithRepaymentsExceedingLendingKeepsItsNegativeTerm() {
+        fun at(day: String) = localTime(day) + 3_600_000
+        val loans = listOf(LoanEntity("older", "owner", "LENT", "Ali", 20000, null, "", at("2026-08-05")))
+        val payments = listOf(
+            LoanPaymentEntity("p1", "owner", "older", 7000, "2026-10-09", "", at("2026-10-09")),
+            LoanPaymentEntity("p2", "owner", "older", 1000, "2026-11-09", "", at("2026-11-09")),
+        )
+        val summary = monthlySalarySummary(
+            listOf(tx("INCOME", 50000, "Salary"), tx("EXPENSE", 10000, "Food")),
+            "2026-10", loans = loans, loanPayments = payments,
+        )
+        assertEquals(-7000L, summary.lentNet)
+        assertEquals(47000L, summary.remaining) // returned cash raises the balance again
+        val archive = summary.toArchive("owner:archive:calendar:2026-10", "owner", "calendar:2026-10",
+            "2026-10", localTime("2026-10-01"), localTime("2026-11-01"), localTime("2026-11-02"))
+        assertEquals(archive.closingBalanceMinor, archive.canonicalClosingMinor())
+        assertEquals(archive, reconciledArchive(archive.copy(lentNetMinor = 0), 11, loans, payments))
+    }
+
+    @Test fun archivesFromBeforeOtherIncomeEnteredTheBalanceStillRestore() {
+        val (archive, loans, payments) = cycleArchiveFixture()
+        val old = archive.copy(lentNetMinor = 0,
+            closingBalanceMinor = archive.canonicalClosingMinor(includeOtherIncome = false, lentNet = 0))
+        assertEquals(old, reconciledArchive(old, 11, loans, payments))
+        assertEquals(old, reconciledArchive(old, 5, loans, payments))
+    }
+
     @Test(expected = ArithmeticException::class) fun payoutOverflowIsRejected() {
         committee().copy(monthlyAmountMinor = Long.MAX_VALUE).expectedPayout()
     }
