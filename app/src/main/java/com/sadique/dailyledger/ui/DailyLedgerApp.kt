@@ -7,6 +7,7 @@ import com.sadique.dailyledger.i18n.LocalizedIcon as Icon
 import com.sadique.dailyledger.i18n.LocalizedText as Text
 
 import com.sadique.dailyledger.ai.AiConsent
+import com.sadique.dailyledger.ui.screens.AutomaticUpdatePrompt
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -140,6 +141,9 @@ fun DailyLedgerApp(
     pinHash: String = "",
 ) {
     val context = LocalContext.current
+    AutomaticUpdatePrompt(context, user.id) { launch ->
+        SystemFlowGuard.runSystemFlow(launch = launch)
+    }
     val maskSaveAmounts = LocalDisplayPreferences.current?.privateAmounts == true
     fun savedNotice(label: String, amount: Long) {
         val amountText = if (maskSaveAmounts) "Rs •••••" else money(amount)
